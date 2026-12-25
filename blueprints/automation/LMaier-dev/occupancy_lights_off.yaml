@@ -1,0 +1,114 @@
+blueprint:
+  name: Lights off and media paused in empty rooms
+  description: Turns off each room's lights and pauses its media players once all of its occupancy sensors have been clear for the set time.
+  domain: automation
+  homeassistant:
+    min_version: 2025.7.0
+  input:
+    rooms:
+      name: Rooms
+      description: Add one entry per room.
+      selector:
+        object:
+          multiple: true
+          label_field: name
+          fields:
+            name:
+              label: Name
+              required: true
+              selector:
+                text:
+            sensors:
+              label: Occupancy sensors
+              required: true
+              selector:
+                entity:
+                  multiple: true
+                  filter:
+                    domain: binary_sensor
+                    device_class: [occupancy, motion, presence]
+            lights:
+              label: Lights
+              selector:
+                entity:
+                  multiple: true
+                  filter:
+                    domain: light
+            players:
+              label: Media players
+              selector:
+                entity:
+                  multiple: true
+                  filter:
+                    domain: media_player
+    delay:
+      name: Turn off after
+      default: 10
+      selector:
+        number:
+          min: 1
+          max: 240
+          unit_of_measurement: min
+          mode: box
+
+mode: single
+
+# Triggers cannot be built from a list input, so poll; actions run up to a minute late.
+triggers:
+  - trigger: time_pattern
+    minutes: "*"
+
+variables:
+  rooms: !input rooms
+  delay: !input delay
+  # Unavailable sensors count as occupied.
+  empty_rooms: >
+    {% set cutoff = now() - timedelta(minutes=delay | float) %}
+    {% set ns = namespace(rooms=[]) %}
+    {% for room in rooms if room.sensors %}
+      {% set room_ns = namespace(empty=true) %}
+      {% for s in room.sensors if not (is_state(s, 'off') and states[s].last_changed <= cutoff) %}
+        {% set room_ns.empty = false %}
+      {% endfor %}
+      {% if room_ns.empty %}{% set ns.rooms = ns.rooms + [room] %}{% endif %}
+    {% endfor %}
+    {{ ns.rooms }}
+  # Must also have been on for the delay, so anything started by hand in an empty room runs that long.
+  idle_lights: >
+    {% set cutoff = now() - timedelta(minutes=delay | float) %}
+    {% set ns = namespace(ids=[]) %}
+    {% for room in empty_rooms %}
+      {% for l in room.lights | default([]) if is_state(l, 'on') and states[l].last_changed <= cutoff %}
+        {% set ns.ids = ns.ids + [l] %}
+      {% endfor %}
+    {% endfor %}
+    {{ ns.ids }}
+  # Pausing one Music Assistant group member pauses the whole group, so skip players sharing a queue with another room.
+  idle_players: >
+    {% set cutoff = now() - timedelta(minutes=delay | float) %}
+    {% set ns = namespace(ids=[]) %}
+    {% for room in empty_rooms %}
+      {% set players = room.players | default([]) %}
+      {% for p in players if is_state(p, 'playing') and states[p].last_changed <= cutoff %}
+        {% set queue = state_attr(p, 'active_queue') %}
+        {% set shared = states.media_player | selectattr('state', 'eq', 'playing')
+          | selectattr('attributes.active_queue', 'defined') | selectattr('attributes.active_queue', 'eq', queue)
+          | rejectattr('entity_id', 'in', players) | list | count > 0 %}
+        {% if queue is none or not shared %}{% set ns.ids = ns.ids + [p] %}{% endif %}
+      {% endfor %}
+    {% endfor %}
+    {{ ns.ids }}
+
+conditions: "{{ idle_lights | count + idle_players | count > 0 }}"
+
+actions:
+  - if: "{{ idle_lights | count > 0 }}"
+    then:
+      - action: light.turn_off
+        target:
+          entity_id: "{{ idle_lights }}"
+  - if: "{{ idle_players | count > 0 }}"
+    then:
+      - action: media_player.media_pause
+        target:
+          entity_id: "{{ idle_players }}"
