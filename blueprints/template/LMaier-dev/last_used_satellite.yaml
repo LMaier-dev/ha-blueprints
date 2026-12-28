@@ -1,0 +1,25 @@
+# A satellite's own last_changed moves with every announcement, so "used" means: a person made it listen.
+blueprint:
+  name: Last used Assist satellite
+  description: >-
+    Sensor holding the satellite that listened last, with the time per satellite in the `used` attribute.
+    Survives restarts. `assist_satellite.ask_question` and `start_conversation` also make a satellite listen.
+  domain: template
+  source_url: https://github.com/LMaier-dev/ha-blueprints/blob/main/blueprints/template/LMaier-dev/last_used_satellite.yaml
+  input:
+    satellites:
+      name: Satellites
+      selector:
+        entity:
+          domain: assist_satellite
+          multiple: true
+
+triggers:
+  - trigger: state
+    entity_id: !input satellites
+    to: listening
+
+sensor:
+  state: "{{ trigger.entity_id }}"
+  attributes:
+    used: "{{ dict(this.attributes.get('used', {}), **{trigger.entity_id: now().timestamp()}) }}"

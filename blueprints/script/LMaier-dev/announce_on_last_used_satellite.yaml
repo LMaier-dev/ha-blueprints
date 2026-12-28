@@ -1,0 +1,53 @@
+blueprint:
+  name: Announce on the last used Assist satellite
+  description: >-
+    Says `message` on whichever candidate satellite a person used last. Says nothing if none was used
+    within the maximum age. Needs a sensor from the "Last used Assist satellite" template blueprint.
+  domain: script
+  source_url: https://github.com/LMaier-dev/ha-blueprints/blob/main/blueprints/script/LMaier-dev/announce_on_last_used_satellite.yaml
+  input:
+    satellites:
+      name: Candidate satellites
+      selector:
+        entity:
+          domain: assist_satellite
+          multiple: true
+    tracker:
+      name: Last used satellite sensor
+      selector:
+        entity:
+          domain: sensor
+    max_age:
+      name: Maximum age
+      default:
+        minutes: 30
+      selector:
+        duration:
+
+mode: queued
+max: 5
+fields:
+  message:
+    name: Message
+    description: Text to say
+    required: true
+    selector:
+      text:
+
+sequence:
+  - variables:
+      satellites: !input satellites
+      tracker: !input tracker
+      max_age: !input max_age
+      satellite: >-
+        {% set used = state_attr(tracker, 'used') or {} %}
+        {% set ns = namespace(best='', at=now().timestamp() - timedelta(**max_age).total_seconds()) %}
+        {% for s in satellites if used.get(s, 0) > ns.at %}{% set ns.best = s %}{% set ns.at = used[s] %}{% endfor %}
+        {{ ns.best }}
+  - condition: template
+    value_template: "{{ satellite != '' }}"
+  - action: assist_satellite.announce
+    target:
+      entity_id: "{{ satellite }}"
+    data:
+      message: "{{ message }}"
